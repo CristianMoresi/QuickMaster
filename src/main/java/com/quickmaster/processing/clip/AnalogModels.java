@@ -1,5 +1,7 @@
 package com.quickmaster.processing.clip;
 
+import com.dspark.core.BiquadCoeffs;
+import com.dspark.core.BiquadDesign;
 import com.dspark.effects.Saturation;
 import com.dspark.effects.TapeMachine;
 import com.dspark.effects.TubePreamp;
@@ -85,23 +87,75 @@ final class AnalogModels
         }
     }
 
-    /** A reel-to-reel machine aligned by a preset. */
+    /**
+     * A reel-to-reel machine aligned by a preset. When the preset keeps the
+     * low end whole, a pole-zero swap after the machine cancels the poles of
+     * its playback coupling (a 24 Hz Butterworth high-pass) and puts those of
+     * a 5 Hz one in their place.
+     */
     static final class Tape extends Model
     {
+        /** The machine's playback coupling and where the swap moves it. */
+        private static final double COUPLING_HZ = 24.0, LOWERED_HZ = 5.0, COUPLING_Q = 0.707;
+
         private final TapeMachine m = new TapeMachine();
+        private final boolean lowered;
+        private double gain, n1, n2, d1, d2;
+        private double[][] state = new double[0][];
 
         Tape(TapePreset preset)
         {
             super(-12.0, 24.0);
             preset.apply(m);
             m.setAutomaticOversampling(true);
+            lowered = preset.wholeLowEnd();
         }
 
-        @Override public void prepare(double rate, int channels, int block) { m.prepare(rate, channels, block); }
-        @Override public void reset() { m.reset(); }
+        @Override
+        public void prepare(double rate, int channels, int block)
+        {
+            m.prepare(rate, channels, block);
+            BiquadCoeffs coupling = BiquadDesign.makeHighPass(rate, COUPLING_HZ, COUPLING_Q);
+            BiquadCoeffs low = BiquadDesign.makeHighPass(rate, LOWERED_HZ, COUPLING_Q);
+            gain = low.b0 / coupling.b0;
+            n1 = coupling.a1;
+            n2 = coupling.a2;
+            d1 = low.a1;
+            d2 = low.a2;
+            state = new double[channels][2];
+        }
+
+        @Override
+        public void reset()
+        {
+            m.reset();
+            for (double[] s : state) java.util.Arrays.fill(s, 0.0);
+        }
+
         @Override void drive(double db) { m.setDrive(db); }
         @Override public int latency() { return m.getLatency(); }
-        @Override void run(double[][] x, int n) { m.process(x, n); }
+
+        @Override
+        void run(double[][] x, int n)
+        {
+            m.process(x, n);
+            if (!lowered) return;
+            for (int c = 0; c < Math.min(x.length, state.length); c++)
+            {
+                double[] ch = x[c];
+                double s1 = state[c][0], s2 = state[c][1];
+                for (int i = 0; i < n; i++)
+                {
+                    double in = ch[i] * gain;
+                    double y = in + s1;
+                    s1 = n1 * in - d1 * y + s2;
+                    s2 = n2 * in - d2 * y;
+                    ch[i] = y;
+                }
+                state[c][0] = s1;
+                state[c][1] = s2;
+            }
+        }
         /** Its reference flux: a 1 kHz tone at -12 dBFS in both channels. */
         @Override public double alignmentLufs() { return -12.0; }
     }

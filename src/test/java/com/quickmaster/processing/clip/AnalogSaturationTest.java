@@ -193,23 +193,51 @@ class AnalogSaturationTest
     }
 
     /**
-     * The most, in dB, any hop of the output lies below the same hop of the
-     * linear response, over the hops within 60 dB of its peak.
+     * The loud peaks of a linear response's hops: those within 2 dB of its
+     * peak, or the 32 loudest when fewer.
      */
-    static double mostLostDb(float[] linear, float[] out, int channels)
+    static boolean[] loudPeaks(float[] ref)
     {
-        float[] ref = hops(linear, channels), got = hops(out, channels);
         double top = 0;
         for (float v : ref) top = Math.max(top, v);
-        double floor = top * 1e-3, worst = Double.NEGATIVE_INFINITY;
-        for (int h = 0; h < ref.length; h++)
-            if (ref[h] > floor && got[h] > 0) worst = Math.max(worst, 20 * Math.log10(ref[h] / got[h]));
-        return worst;
+        boolean[] loud = new boolean[ref.length];
+        int n = 0;
+        for (int h = 0; h < ref.length; h++) if (ref[h] > 0 && ref[h] >= top * Math.pow(10, -0.1)) { loud[h] = true; n++; }
+        if (n < 32)
+        {
+            float[] sorted = ref.clone();
+            java.util.Arrays.sort(sorted);
+            float line = sorted[Math.max(0, sorted.length - 32)];
+            for (int h = 0; h < ref.length; h++) if (ref[h] > 0 && ref[h] >= line) loud[h] = true;
+        }
+        return loud;
     }
 
-    static double mostLostDb(float[] in, float[] out, int channels, Supplier<AnalogModel> f)
+    /** The value nine in ten of the values do not exceed, linear between ranks. */
+    static double ninth(java.util.List<Double> values)
     {
-        return mostLostDb(linearResponse(in, channels, f), out, channels);
+        double[] v = values.stream().mapToDouble(Double::doubleValue).sorted().toArray();
+        double at = 0.9 * (v.length - 1);
+        int i = (int) Math.floor(at);
+        return i + 1 < v.length ? v[i] + (at - i) * (v[i + 1] - v[i]) : v[v.length - 1];
+    }
+
+    /**
+     * What the loud peaks of the output lose against the same hops of the
+     * linear response, in dB: the most that nine in ten of them lose.
+     */
+    static double loudLostDb(float[] linear, float[] out, int channels)
+    {
+        float[] ref = hops(linear, channels), got = hops(out, channels);
+        boolean[] loud = loudPeaks(ref);
+        java.util.List<Double> lost = new java.util.ArrayList<>();
+        for (int h = 0; h < ref.length; h++) if (loud[h] && got[h] > 0) lost.add(20 * Math.log10(ref[h] / got[h]));
+        return ninth(lost);
+    }
+
+    static double loudLostDb(float[] in, float[] out, int channels, Supplier<AnalogModel> f)
+    {
+        return loudLostDb(linearResponse(in, channels, f), out, channels);
     }
 
     static float[] continuousAt(float[] in, int channels, Supplier<AnalogModel> f, double drive, double norm)
@@ -256,7 +284,7 @@ class AnalogSaturationTest
     }
 
     @Test
-    void theMostSaturatedMomentLosesExactlyTheAmountAskedAndTheLoudnessIsKept()
+    void theLoudPeaksLoseExactlyTheAmountAskedAndTheLoudnessIsKept()
     {
         float[] in = programme(40, 1);
         Supplier<AnalogModel> f = () -> new TestCircuit(37, 0.0);
@@ -265,7 +293,7 @@ class AnalogSaturationTest
         for (double target : new double[] { 0.5, 2.0, 6.0 })
         {
             var r = render(in, a, target, f);
-            assertEquals(target, mostLostDb(linear, r.output(), 2), 1e-4, "reduction at " + target);
+            assertEquals(target, loudLostDb(linear, r.output(), 2), 1e-4, "reduction at " + target);
             assertEquals(target, r.solution().reductionDb(), 1e-4);
             double loud = LoudnessMeter.measureIntegrated(r.output(), RATE, 2) - a.lufs();
             assertTrue(Math.abs(loud) <= AnalogSaturation.LOUDNESS_TOLERANCE_DB + 1e-9,
@@ -281,7 +309,7 @@ class AnalogSaturationTest
         Supplier<AnalogModel> f = PhaseCircuit::new;
         var a = AnalogSaturation.analyze(in, 2, RATE, null);
         var r = render(in, a, 1.0, f);
-        assertEquals(1.0, mostLostDb(in, r.output(), 2, f), 1e-4);
+        assertEquals(1.0, loudLostDb(in, r.output(), 2, f), 1e-4);
         assertTrue(!r.solution().clips(), "the knee should not be needed for 1 dB");
         assertTrue(r.solution().driveDb() < 12.0, "drive " + r.solution().driveDb());
         assertTrue(Math.abs(r.solution().loudnessDb()) <= AnalogSaturation.LOUDNESS_TOLERANCE_DB,
@@ -309,7 +337,7 @@ class AnalogSaturationTest
         Supplier<AnalogModel> f = () -> new TestCircuit(0, 0.4);
         var a = AnalogSaturation.analyze(in, 2, RATE, null);
         var r = render(in, a, 4.0, f);
-        assertEquals(4.0, mostLostDb(in, r.output(), 2, f), 1e-4);
+        assertEquals(4.0, loudLostDb(in, r.output(), 2, f), 1e-4);
         assertTrue(Math.abs(r.solution().loudnessDb()) <= AnalogSaturation.LOUDNESS_TOLERANCE_DB,
                 "loudness " + r.solution().loudnessDb());
         assertTrue(r.solution().renders() >= 1 && r.solution().renders() <= 8, "renders " + r.solution().renders());
@@ -353,7 +381,7 @@ class AnalogSaturationTest
         var a = AnalogSaturation.analyze(in, 2, RATE, null);
         var r = render(in, a, 0.2, f);
         assertEquals(18.0, r.solution().driveDb(), 1e-9);
-        assertEquals(0.2, mostLostDb(in, r.output(), 2, f), 1e-4);
+        assertEquals(0.2, loudLostDb(in, r.output(), 2, f), 1e-4);
         assertTrue(r.solution().loudnessDb() > 0.0);
     }
 }

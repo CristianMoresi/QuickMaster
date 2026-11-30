@@ -18,12 +18,13 @@ import java.util.Locale;
  * Whole-song acceptance of the saturation stage's analog models on a real
  * track, through the packaged classes: for every model (and every tape
  * alignment) at each reduction, the time the solve and render take, the
- * stage's meter (never a gain, its deepest reading exactly the knob's to
- * 0.001 dB, and the share of the song it reads deeper than half the knob),
- * the fall of the song's peak from the model's linear response and from the
- * input, the loudness against the input, the drive solved, whether the sine
- * knee completed it, a second render identical to the bit, and the source
- * file unchanged.
+ * stage's meter on the song's loud peaks (the hops of the model's linear
+ * response within 2 dB of its peak, at least the 32 loudest: never a gain,
+ * the most nine in ten of them read exactly the knob to 0.001 dB, their
+ * median, and the deepest reading anywhere), the fall of the song's peak from
+ * the linear response and from the input, the loudness against the input,
+ * the drive solved, whether the sine knee completed it, a second render
+ * identical to the bit, and the source file unchanged.
  * <p>
  * Arguments: the WAV, then optional {@code db=1,3,6} and {@code types=TAPE,TUBE}.
  */
@@ -70,7 +71,7 @@ public final class SaturationTrackAudit
                     for (float v : out) finite &= Float.isFinite(v);
                     boolean same = Arrays.equals(out, again), untouched = Arrays.equals(input, source);
                     boolean kept = Math.abs(loud) <= 0.06 || p.isCompletedByKnee() && Math.abs(loud) <= 0.1;
-                    int frames = out.length / ch, half = 0, read = 0;
+                    int frames = out.length / ch;
                     double worst = 0.0;
                     boolean noGain = true;
                     for (long f = 0; f < frames; f += 512)
@@ -78,22 +79,53 @@ public final class SaturationTrackAudit
                         double gr = p.getGrAtPosition(f);
                         noGain &= gr <= 0.0;
                         worst = Math.min(worst, gr);
-                        read++;
-                        if (gr < -db / 2) half++;
                     }
-                    boolean exact = noGain && Math.abs(worst + db) < 1e-3;
+                    double[] peaks = loudReadings(p);
+                    double ninth = share(peaks, 0.9), median = share(peaks, 0.5);
+                    boolean exact = noGain && Math.abs(ninth - db) < 1e-3;
                     boolean pass = finite && same && untouched && exact && kept;
                     if (!pass) failures++;
-                    System.out.printf(Locale.US, "%s %-11s %-16s %4.1f dB: %6.2f s renders %d drive %+7.3f dB meter deepest %.4f dB, past half %.2f%% of the song; peak fall from linear %.3f, from input %+.3f; loudness %+.3f dB knee=%b deterministic=%b%n",
+                    System.out.printf(Locale.US, "%s %-11s %-16s %4.1f dB: %6.2f s renders %d drive %+7.3f dB loud peaks %d: nine in ten %.4f dB, median %.2f dB; deepest %.2f dB; peak fall from linear %.3f, from input %+.3f; loudness %+.3f dB knee=%b deterministic=%b%n",
                             pass ? "PASS" : "FAIL", type, preset == null ? "-" : preset.label(), db, seconds,
-                            p.getSolveRenders(), p.getSolvedDriveDb(), worst, 100.0 * half / read, fall, inputFall,
-                            loud, p.isCompletedByKnee(), same);
+                            p.getSolveRenders(), p.getSolvedDriveDb(), peaks.length, ninth, median, -worst, fall,
+                            inputFall, loud, p.isCompletedByKnee(), same);
                 }
         }
         boolean sourceUnchanged = before.equals(sha(wav));
         System.out.println((failures == 0 && sourceUnchanged ? "SATURATION_TRACK_PASS" : "SATURATION_TRACK_FAIL")
                 + " failures=" + failures + " sourceUnchanged=" + sourceUnchanged);
         if (failures != 0 || !sourceUnchanged) System.exit(1);
+    }
+
+    /** The meter's readings, as dB lost, on the loud peaks of the stage's linear response. */
+    private static double[] loudReadings(SaturationProcessor p)
+    {
+        float[] ref = p.getLinearHopPeaks();
+        double top = 0;
+        for (float v : ref) top = Math.max(top, v);
+        List<Integer> loud = new ArrayList<>();
+        for (int h = 0; h < ref.length; h++) if (ref[h] > 0 && ref[h] >= top * Math.pow(10, -0.1)) loud.add(h);
+        if (loud.size() < 32)
+        {
+            Integer[] order = new Integer[ref.length];
+            for (int h = 0; h < order.length; h++) order[h] = h;
+            Arrays.sort(order, (x, y) -> Float.compare(ref[y], ref[x]));
+            loud.clear();
+            for (int k = 0; k < Math.min(32, order.length); k++) if (ref[order[k]] > 0) loud.add(order[k]);
+        }
+        double[] r = new double[loud.size()];
+        for (int i = 0; i < r.length; i++) r[i] = -p.getGrAtPosition((long) loud.get(i) * 1024);
+        Arrays.sort(r);
+        return r;
+    }
+
+    /** The value the given share of sorted values do not exceed, linear between ranks. */
+    private static double share(double[] sorted, double share)
+    {
+        if (sorted.length == 0) return 0;
+        double at = share * (sorted.length - 1);
+        int i = (int) Math.floor(at);
+        return i + 1 < sorted.length ? sorted[i] + (at - i) * (sorted[i + 1] - sorted[i]) : sorted[sorted.length - 1];
     }
 
     private static SaturationProcessor stage(SaturationType type, TapePreset preset, double db)

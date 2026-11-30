@@ -14,33 +14,34 @@ import java.util.concurrent.Future;
 import java.util.function.Supplier;
 
 /**
- * Saturates a whole song through an analog model so that the most any moment
- * of it loses to the saturation is an exact number of decibels, keeping its
- * loudness.
+ * Saturates a whole song through an analog model so that its loud peaks lose
+ * an exact number of decibels, keeping its loudness.
  * <p>
  * What a moment loses is measured against the model's linear response: the
  * same model with the song far below its saturation, brought to the song's
  * loudness, compared hop by hop (the peak of each hop of the output against
  * the peak of the same hop of the linear response). A model's equalization,
  * filters and phase change a song's peaks by themselves and are not
- * saturation. A model with memory takes more off some moments than off the
- * song's loudest one (a tape's pre-emphasis saturates bright transients
- * first), so the reduction asked is the most it takes off anywhere: the
- * stage's meter reads exactly that at the most saturated moment and less
- * everywhere else, as it does for a memoryless curve at the song's peak.
+ * saturation. The loud peaks are the hops of the linear response within
+ * {@link #LOUD_DB} of its peak (at least {@link #MIN_LOUD} of them), and the
+ * reduction asked is what nine in ten of them lose at most: the share a
+ * memoryless curve's loud peaks also lose about. A model with memory takes
+ * more off a few moments (a tape's pre-emphasis saturates bright transients
+ * first), and the stage's meter shows them deeper.
  * <p>
  * The song goes into the model at the model's alignment: its integrated
  * loudness is brought to the model's 0 VU, so the same song saturates alike
  * whatever level it arrives at. The drive is solved on a sample of the song:
- * its loudest moments in the input and in the linear response, the moments
- * each whole render saturated most, and windows spread over its loudness,
- * which also give how the model moves the loudness, each rendered after
- * enough of what precedes it for the model to settle. The whole song is then
+ * its loudest moments in the input and in the linear response, loud peaks
+ * spread over the song, and windows spread over its loudness, which also give
+ * how the model moves the loudness, each rendered after enough of what
+ * precedes it for the model to settle; what the sample misses of the whole
+ * song is corrected by the nearest whole render. The whole song is then
  * rendered in parallel stretches, each started early enough to be the same as
  * one continuous pass, and every join is checked against the stretch before
- * it. The output gain makes the most saturated moment lose exactly the
- * reduction asked; the loudness is then within {@link #LOUDNESS_TOLERANCE_DB}
- * of the input's, or the drive is solved again with what the render measured.
+ * it. The output gain makes the loud peaks lose exactly the reduction asked;
+ * the loudness is then within {@link #LOUDNESS_TOLERANCE_DB} of the input's,
+ * or the drive is solved again with what the render measured.
  * <p>
  * When even the least drive saturates further than asked, the least drive is
  * used and the output raised to the reduction asked. When the most drive
@@ -56,8 +57,16 @@ final class AnalogSaturation
     static final double LOUDNESS_TOLERANCE_DB = 0.05;
     private static final int MAX_RENDERS = 8;
     private static final int REGIONS = 24;
-    /** Moments of a rendering added to the sample where it had none: the linear response's loudest, a render's most saturated. */
+    /** The linear response's loudest moments added to the sample where it had none. */
     private static final int ADDED_REGIONS = 8;
+    /** Loud peaks spread over the song added to the sample. */
+    private static final int LOUD_REGIONS = 32;
+    /** How far below the linear response's peak a hop is still a loud peak, in dB. */
+    static final double LOUD_DB = 2.0;
+    /** The fewest hops that make the loud peaks: the loudest, when fewer lie within {@link #LOUD_DB}. */
+    static final int MIN_LOUD = 32;
+    /** The share of the loud peaks that lose at most the reduction asked. */
+    static final double SHARE = 0.9;
     private static final int BODIES = 8;
     /** How near the sample's solution must come, in dB of reduction. */
     private static final double SOLVE_TOLERANCE_DB = 0.005;
@@ -106,7 +115,7 @@ final class AnalogSaturation
 
     /**
      * How the model was driven and what came of it: {@code reductionDb} is
-     * the most any hop lost to the saturation. When the model could not reach
+     * what the loud peaks lost to the saturation. When the model could not reach
      * the reduction on its own, the sine knee after it runs at
      * {@code clipCeiling} of {@code clipScale} and the output is then raised
      * by {@code clipGainDb}; {@code clipScale} is 0 otherwise.
@@ -126,17 +135,42 @@ final class AnalogSaturation
 
     /**
      * The model's linear response to the song, brought to the input's
-     * loudness: its peak in dBFS and the peak of every hop, what each hop of
-     * the output is measured against (0 where it is not known).
+     * loudness: its peak in dBFS, the peak of every hop, what each hop of the
+     * output is measured against (0 where it is not known), and which hops
+     * are its loud peaks.
      */
-    record Linear(double peakDb, float[] hopPeak)
+    record Linear(double peakDb, float[] hopPeak, boolean[] loud)
     {
+        /** The linear response of these hop peaks, its loud peaks found. */
+        static Linear of(double peakDb, float[] hopPeak)
+        {
+            boolean[] loud = new boolean[hopPeak.length];
+            double top = 0.0;
+            for (float v : hopPeak) top = Math.max(top, v);
+            double line = top * Math.pow(10.0, -LOUD_DB / 20.0);
+            int count = 0;
+            for (int h = 0; h < hopPeak.length; h++)
+                if (hopPeak[h] > 0.0f && hopPeak[h] >= line) { loud[h] = true; count++; }
+            if (count < MIN_LOUD)
+            {
+                Integer[] order = new Integer[hopPeak.length];
+                for (int h = 0; h < order.length; h++) order[h] = h;
+                Arrays.sort(order, (x, y) -> Float.compare(hopPeak[y], hopPeak[x]));
+                for (int k = 0; k < Math.min(MIN_LOUD, order.length); k++)
+                    if (hopPeak[order[k]] > 0.0f) loud[order[k]] = true;
+            }
+            return new Linear(peakDb, hopPeak, loud);
+        }
+
         /** The level below which a hop is not measured. */
         double floor() { return Math.pow(10.0, (peakDb - FLOOR_DB) / 20.0); }
     }
 
-    /** A drive, the loudness change a whole render measured and the one the sample predicted. */
-    record Level(double driveDb, double lambdaDb, double sampledDb) { }
+    /**
+     * A drive, the loudness change a whole render measured and the one the
+     * sample predicted, and what the loud peaks lost in each, before the gain.
+     */
+    record Level(double driveDb, double lambdaDb, double sampledDb, double amountDb, double sampledAmountDb) { }
 
     /** A whole render with its solution and its measured output. */
     record Result(Analysis analysis, Solution solution, float[] output, float[] hopPeakOut, List<Level> levels) { }
@@ -239,6 +273,28 @@ final class AnalogSaturation
                 List.copyOf(regions), a.bodies(), a.fingerprint());
     }
 
+    /** The analysis with loud peaks spread evenly over the song added as moments of the sample, where it had none. */
+    static Analysis withLoudPeaks(Analysis a, float[] input, Linear linear)
+    {
+        List<Integer> loud = new ArrayList<>();
+        for (int h = 0; h < linear.loud().length; h++) if (linear.loud()[h]) loud.add(h);
+        if (loud.isEmpty()) return a;
+        int ch = a.channels(), count = Math.min(LOUD_REGIONS, loud.size());
+        List<Region> regions = new ArrayList<>(a.regions());
+        int added = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int h = loud.get((int) ((i + 0.5) * loud.size() / count)), frame = h * HOP + HOP / 2;
+            boolean covered = false;
+            for (Region r : regions) covered |= frame >= r.heardStart() && frame < r.heardEnd();
+            if (covered) continue;
+            regions.add(region(input, ch, a.rate(), h * HOP, Math.min(a.frames(), (h + 1) * HOP), false));
+            added++;
+        }
+        return added == 0 ? a : new Analysis(a.rate(), ch, a.frames(), a.peak(), a.lufs(), a.hopPeak(),
+                List.copyOf(regions), a.bodies(), a.fingerprint());
+    }
+
     /** The peak of every hop of an interleaved rendering, scaled by {@code gain}. */
     private static float[] hopPeaks(float[] audio, int channels, int hops, double gain)
     {
@@ -253,14 +309,29 @@ final class AnalogSaturation
         return peaks;
     }
 
-    /** The most, in dB, any measured hop of a rendering lies below the linear response (negative when none does). */
-    static double worst(Linear linear, float[] hopOut)
+    /**
+     * What the loud peaks of a rendering lose against the linear response, in
+     * dB: the most that {@link #SHARE} of them lose (linear between ranks).
+     */
+    static double amount(Linear linear, float[] hopOut)
     {
-        double floor = linear.floor(), worst = Double.NEGATIVE_INFINITY;
         float[] ref = linear.hopPeak();
+        boolean[] loud = linear.loud();
+        double[] lost = new double[ref.length];
+        int n = 0;
         for (int h = 0; h < Math.min(ref.length, hopOut.length); h++)
-            if (ref[h] > floor && hopOut[h] > 0.0f) worst = Math.max(worst, 20.0 * Math.log10(ref[h] / hopOut[h]));
-        return worst == Double.NEGATIVE_INFINITY ? 0.0 : worst;
+            if (loud[h] && hopOut[h] > 0.0f) lost[n++] = 20.0 * Math.log10(ref[h] / hopOut[h]);
+        return share(lost, n);
+    }
+
+    /** The value that {@link #SHARE} of the first {@code n} values do not exceed, linear between ranks. */
+    private static double share(double[] values, int n)
+    {
+        if (n == 0) return 0.0;
+        Arrays.sort(values, 0, n);
+        double at = SHARE * (n - 1);
+        int i = (int) Math.floor(at);
+        return i + 1 < n ? values[i] + (at - i) * (values[i + 1] - values[i]) : values[n - 1];
     }
 
     /** Per hop, how far a rendering lies below the linear response, in dB: at most 0, and 0 where not measured. */
@@ -274,28 +345,18 @@ final class AnalogSaturation
         return env;
     }
 
-    /** Per hop, the ratio by which a rendering lies below the linear response, where it does (0 elsewhere). */
-    private static float[] lost(Linear linear, float[] hopOut)
-    {
-        double floor = linear.floor();
-        float[] ref = linear.hopPeak(), score = new float[hopOut.length];
-        for (int h = 0; h < Math.min(ref.length, hopOut.length); h++)
-            if (ref[h] > floor && hopOut[h] > 0.0f && ref[h] > hopOut[h]) score[h] = ref[h] / hopOut[h];
-        return score;
-    }
-
     /**
      * The model's linear response: the whole song through it at its least
      * drive, {@link #LINEAR_DB} below its alignment, brought to the input's loudness.
      */
     static Linear linear(float[] input, Analysis a, Supplier<AnalogModel> factory, int workers, CancellationToken cancel)
     {
-        if (a.silent()) return new Linear(a.peakDb(), a.hopPeak());
+        if (a.silent()) return Linear.of(a.peakDb(), a.hopPeak());
         AnalogModel probe = factory.get();
         double norm = a.alignment(probe.alignmentLufs()) * Math.pow(10.0, -LINEAR_DB / 20.0);
         Whole w = renderWhole(input, a.channels(), a.rate(), norm, probe.minDriveDb(), factory, workers, cancel);
         double gainDb = a.lufs() - w.lufs();
-        return new Linear(w.peakDb() + gainDb, hopPeaks(w.output(), a.channels(), a.hopPeak().length,
+        return Linear.of(w.peakDb() + gainDb, hopPeaks(w.output(), a.channels(), a.hopPeak().length,
                 Math.pow(10.0, gainDb / 20.0)));
     }
 
@@ -314,7 +375,7 @@ final class AnalogSaturation
             hopPeak[s.hops()[i]] = Math.max(hopPeak[s.hops()[i]], v);
             peak = Math.max(peak, v);
         }
-        return new Linear(20.0 * Math.log10(Math.max(peak, 1e-30)), hopPeak);
+        return Linear.of(20.0 * Math.log10(Math.max(peak, 1e-30)), hopPeak);
     }
 
     private static Region region(float[] input, int channels, int rate, int start, int end, boolean body)
@@ -345,7 +406,7 @@ final class AnalogSaturation
         double least = probe.minDriveDb(), most = probe.maxDriveDb();
         int hops = analysis.hopPeak().length;
         List<Level> levels = new ArrayList<>();
-        Analysis a = withMoments(analysis, input, linear.hopPeak());
+        Analysis a = withLoudPeaks(withMoments(analysis, input, linear.hopPeak()), input, linear);
         Solution best = null;
         float[] bestOut = null;
         double bestError = Double.POSITIVE_INFINITY;
@@ -373,13 +434,24 @@ final class AnalogSaturation
             }
             if (drive == lastDrive) break;
             lastDrive = drive;
-            double sampled = drive == e.driveDb() ? e.sampledDb() : sample(a, drive, factory, norm, workers, cancel).sampledDb();
+            double sampled, sampledAmount;
+            if (drive == e.driveDb())
+            {
+                sampled = e.sampledDb();
+                sampledAmount = e.sampledAmountDb();
+            }
+            else
+            {
+                Sample s = sample(a, drive, factory, norm, workers, cancel);
+                sampled = s.sampledDb();
+                sampledAmount = s.amount(linear);
+            }
             Whole whole = renderWhole(input, channels, a.rate(), norm, drive, factory, workers, cancel);
-            float[] hopOut = hopPeaks(whole.output(), channels, hops, 1.0);
-            double lost = worst(linear, hopOut), lambda = whole.lufs() - a.lufs();
+            double lost = amount(linear, hopPeaks(whole.output(), channels, hops, 1.0));
+            double lambda = whole.lufs() - a.lufs();
             double gainDb = lost - targetDb;
-            levels.add(new Level(drive, lambda, sampled));
-            // The loudness change once the gain makes the most saturated hop lose exactly the reduction.
+            levels.add(new Level(drive, lambda, sampled, lost, sampledAmount));
+            // The loudness change once the gain makes the loud peaks lose exactly the reduction.
             double error = lost + lambda - targetDb;
             boolean floorBound = drive <= least && error >= 0.0;
             boolean ceilingBound = drive >= most && error <= 0.0;
@@ -409,7 +481,6 @@ final class AnalogSaturation
                 overError = error;
                 side = 1;
             }
-            a = withMoments(a, input, lost(linear, hopOut));
         }
         float gain = (float) Math.pow(10.0, best.gainDb() / 20.0);
         for (int i = 0; i < bestOut.length; i++) bestOut[i] *= gain;
@@ -420,8 +491,8 @@ final class AnalogSaturation
     /**
      * Takes the rest of the reduction the model could not reach with the sine
      * knee, on the model's output in place, raising the result back to the
-     * loudness it had, so the most saturated hop still loses exactly the
-     * reduction asked.
+     * loudness it had, so the loud peaks still lose exactly the reduction
+     * asked.
      */
     private static Solution complete(float[] out, Analysis a, Linear linear, Solution s, double targetDb,
                                      CancellationToken cancel)
@@ -438,7 +509,7 @@ final class AnalogSaturation
         if (!(scale > 0.0)) return s;
         double pos = positive / scale, neg = negative / scale;
         int hops = a.hopPeak().length;
-        // How far the knee lowers the peak is solved by secant steps on what the most saturated hop loses.
+        // How far the knee lowers the peak is solved by secant steps on what the loud peaks lose.
         double ask = targetDb - s.reductionDb(), ceiling = 1.0, gainDb = 0.0;
         double prevAsk = Double.NaN, prevError = 0.0;
         float[] trial = new float[out.length];
@@ -448,7 +519,7 @@ final class AnalogSaturation
             ceiling = ceilingFor(knee, pos, neg, Math.pow(10.0, -ask / 20.0));
             for (int i = 0; i < out.length; i++) trial[i] = (float) (scale * knee.shapeSample(out[i] / scale, ceiling));
             gainDb = a.lufs() + s.loudnessDb() - LoudnessMeter.measureIntegrated(trial, a.rate(), a.channels());
-            double error = worst(linear, hopPeaks(trial, a.channels(), hops, 1.0)) - gainDb - targetDb;
+            double error = amount(linear, hopPeaks(trial, a.channels(), hops, 1.0)) - gainDb - targetDb;
             if (Math.abs(error) < 1e-4) break;
             double next = Double.isNaN(prevAsk) || error == prevError ? ask - error
                     : ask - error * (ask - prevAsk) / (error - prevError);
@@ -458,7 +529,7 @@ final class AnalogSaturation
         }
         float g = (float) Math.pow(10.0, gainDb / 20.0);
         for (int i = 0; i < out.length; i++) out[i] = trial[i] * g;
-        return new Solution(s.driveDb(), s.gainDb(), worst(linear, hopPeaks(out, a.channels(), hops, 1.0)),
+        return new Solution(s.driveDb(), s.gainDb(), amount(linear, hopPeaks(out, a.channels(), hops, 1.0)),
                 s.loudnessDb(), s.renders(), scale, ceiling, gainDb);
     }
 
@@ -477,16 +548,16 @@ final class AnalogSaturation
     }
 
     /**
-     * A drive solved on the sample, with what the sample measured there: the
-     * most a sampled hop lost before the gain, and the loudness change of the
-     * bodies, alone and corrected by the nearest whole render.
+     * A drive solved on the sample, with what the sample measured there: what
+     * its loud peaks lost before the gain and the loudness change of the
+     * bodies, each alone and corrected by the nearest whole render.
      */
-    record Estimate(double driveDb, double lostDb, double sampledDb, double lambdaDb) { }
+    record Estimate(double driveDb, double sampledAmountDb, double amountDb, double sampledDb, double lambdaDb) { }
 
     /**
-     * The drive at which the most saturated moment of the sample loses the
-     * reduction asked once the loudness the sample measures, corrected by the
-     * nearest whole render, is kept.
+     * The drive at which the loud peaks lose the reduction asked once the
+     * loudness is kept, both as the sample measures them, corrected by the
+     * nearest whole render.
      */
     static Estimate solve(Analysis a, Linear linear, double targetDb, Supplier<AnalogModel> factory, double norm,
                           List<Level> levels, double hint, int workers, CancellationToken cancel)
@@ -552,22 +623,26 @@ final class AnalogSaturation
 
     private static Estimate estimate(Linear linear, double drive, Sample s, List<Level> levels)
     {
-        return new Estimate(drive, s.lost(linear), s.sampledDb(), s.sampledDb() + correction(levels, drive));
+        Level near = nearest(levels, drive);
+        double amount = s.amount(linear);
+        return new Estimate(drive, amount, amount + (near == null ? 0.0 : near.amountDb() - near.sampledAmountDb()),
+                s.sampledDb(), s.sampledDb() + (near == null ? 0.0 : near.lambdaDb() - near.sampledDb()));
     }
 
-    /** What the most saturated sampled hop loses at a drive once the loudness the sample predicts is kept. */
+    /** What the loud peaks lose at a drive once the loudness is kept, as the corrected sample predicts. */
     private static double reduction(Linear linear, Sample s, double drive, List<Level> levels)
     {
-        return s.lost(linear) + s.sampledDb() + correction(levels, drive);
+        Estimate e = estimate(linear, drive, s, levels);
+        return e.amountDb() + e.lambdaDb();
     }
 
-    /** What the whole render nearest a drive measured of the loudness beyond what the sample did. */
-    static double correction(List<Level> levels, double drive)
+    /** The whole render nearest a drive, or null before the first. */
+    private static Level nearest(List<Level> levels, double drive)
     {
         Level near = null;
         for (Level l : levels)
             if (near == null || Math.abs(l.driveDb() - drive) < Math.abs(near.driveDb() - drive)) near = l;
-        return near == null ? 0.0 : near.lambdaDb() - near.sampledDb();
+        return near;
     }
 
     /**
@@ -577,17 +652,19 @@ final class AnalogSaturation
      */
     record Sample(int[] hops, float[] peaks, double sampledDb)
     {
-        /** The most, in dB, a measured hop of the sample lies below the linear response. */
-        double lost(Linear linear)
+        /** What the loud peaks the sample covers lose against the linear response, as {@link #amount} measures. */
+        double amount(Linear linear)
         {
-            double floor = linear.floor(), worst = Double.NEGATIVE_INFINITY;
             float[] ref = linear.hopPeak();
+            boolean[] loud = linear.loud();
+            // A hop heard by two regions counts once, at its louder rendering.
+            java.util.Map<Integer, Float> seen = new java.util.HashMap<>();
             for (int i = 0; i < hops.length; i++)
-            {
-                float r = ref[hops[i]];
-                if (r > floor && peaks[i] > 0.0f) worst = Math.max(worst, 20.0 * Math.log10(r / peaks[i]));
-            }
-            return worst == Double.NEGATIVE_INFINITY ? 0.0 : worst;
+                if (loud[hops[i]] && peaks[i] > 0.0f) seen.merge(hops[i], peaks[i], Math::max);
+            double[] lost = new double[seen.size()];
+            int n = 0;
+            for (var e : seen.entrySet()) lost[n++] = 20.0 * Math.log10(ref[e.getKey()] / e.getValue());
+            return share(lost, n);
         }
     }
 
@@ -695,7 +772,7 @@ final class AnalogSaturation
         Linear lin = linear != null ? linear : sampledLinear(a, factory, workers, cancel);
         Estimate e = solve(a, lin, targetDb, factory, norm, levels, levels.isEmpty() ? Double.NaN
                 : levels.get(levels.size() - 1).driveDb(), workers, cancel);
-        double gainDb = e.lostDb() - targetDb;
+        double gainDb = e.amountDb() - targetDb;
         return new Solution(e.driveDb(), gainDb, targetDb, e.lambdaDb() + gainDb, 0);
     }
 

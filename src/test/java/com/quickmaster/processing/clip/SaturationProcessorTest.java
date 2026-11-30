@@ -62,21 +62,22 @@ class SaturationProcessorTest
         }
     }
 
-    /** The worst reading of the stage's meter over the song, in dB, after checking it never shows a gain. */
-    private static double worstMeter(SaturationProcessor p, int frames)
+    /**
+     * What the stage's meter reads on the song's loud peaks, in dB: the most
+     * nine in ten of them read, after checking it never shows a gain.
+     */
+    private static double loudMeter(SaturationProcessor p, int frames)
     {
-        double worst = 0;
         for (long f = 0; f < frames; f += 512)
-        {
-            double gr = p.getGrAtPosition(f);
-            assertTrue(gr <= 0.0, "meter shows a gain of " + gr + " dB");
-            worst = Math.min(worst, gr);
-        }
-        return worst;
+            assertTrue(p.getGrAtPosition(f) <= 0.0, "meter shows a gain of " + p.getGrAtPosition(f) + " dB");
+        boolean[] loud = AnalogSaturationTest.loudPeaks(p.getLinearHopPeaks());
+        java.util.List<Double> read = new java.util.ArrayList<>();
+        for (int h = 0; h < loud.length; h++) if (loud[h]) read.add(-p.getGrAtPosition((long) h * 1024));
+        return -AnalogSaturationTest.ninth(read);
     }
 
     @Test
-    void everyModelTakesOffExactlyTheAmountFromItsLinearResponseAndKeepsTheLoudness()
+    void everyModelTakesTheAmountOffTheLoudPeaksAndKeepsTheLoudness()
     {
         float[] in = AnalogSaturationTest.programme(20, 12);
         double lufs = LoudnessMeter.measureIntegrated(in, RATE, 2);
@@ -87,11 +88,11 @@ class SaturationProcessorTest
             float[] out = render(p, in);
             float[] linear = AnalogSaturationTest.linearResponse(in, 2, AnalogModels.factory(t, TapePreset.MASTER_15));
             assertEquals(peakDb(linear), p.getLinearPeakDb(), 1e-4, t + " linear response");
-            assertEquals(2.0, AnalogSaturationTest.mostLostDb(linear, out, 2), 1e-3, t.name());
+            assertEquals(2.0, AnalogSaturationTest.loudLostDb(linear, out, 2), 1e-3, t.name());
             double moved = LoudnessMeter.measureIntegrated(out, RATE, 2) - lufs;
             assertTrue(Math.abs(moved) <= AnalogSaturation.LOUDNESS_TOLERANCE_DB + 0.01, t + " loudness " + moved);
             assertNotEquals(0.0, p.getSolvedDriveDb(), t.name());
-            assertEquals(-2.0, worstMeter(p, in.length / 2), 1e-3, t + " meter");
+            assertEquals(-2.0, loudMeter(p, in.length / 2), 1e-3, t + " meter");
         }
     }
 
@@ -106,11 +107,11 @@ class SaturationProcessorTest
                 float[] out = render(p, in);
                 String name = t == SaturationType.TAPE ? t + "/" + preset : t.name();
                 var f = AnalogModels.factory(t, preset);
-                assertEquals(1.0, AnalogSaturationTest.mostLostDb(in, out, 2, f), 1e-3, name);
+                assertEquals(1.0, AnalogSaturationTest.loudLostDb(in, out, 2, f), 1e-3, name);
                 assertTrue(!p.isCompletedByKnee(), name + " needed the knee for 1 dB");
                 double most = f.get().maxDriveDb();
                 assertTrue(p.getSolvedDriveDb() < most - 6.0, name + " drive " + p.getSolvedDriveDb());
-                assertEquals(-1.0, worstMeter(p, in.length / 2), 1e-3, name + " meter");
+                assertEquals(-1.0, loudMeter(p, in.length / 2), 1e-3, name + " meter");
                 if (t != SaturationType.TAPE) break;
             }
     }
@@ -124,7 +125,7 @@ class SaturationProcessorTest
         {
             SaturationProcessor p = stage(SaturationType.TAPE, preset, 1.5);
             float[] out = render(p, in);
-            assertEquals(1.5, AnalogSaturationTest.mostLostDb(in, out, 2,
+            assertEquals(1.5, AnalogSaturationTest.loudLostDb(in, out, 2,
                     AnalogModels.factory(SaturationType.TAPE, preset)), 1e-3, preset.name());
             if (first == null) first = out;
             else assertTrue(!Arrays.equals(first, out), preset + " sounds as the first alignment");

@@ -10,21 +10,21 @@ import java.util.function.DoubleConsumer;
 import java.util.function.Supplier;
 
 /**
- * The saturation stage: one control, the decibels of peak the saturation
- * takes off, no more and no less.
+ * The saturation stage: one control, the decibels the song's peaks lose to
+ * the saturation.
  * <p>
  * The three curves are memoryless and solved in closed form against the
  * song's peak ({@link SoftClipProcessor}): the peak loses exactly the amount
  * and every quieter moment less. The analog models are DSPark's analog
  * saturation driven by {@link AnalogSaturation}: the song enters each at its
- * alignment, and the drive is solved so that the most saturated moment of the
- * song loses exactly the amount against the model's own linear response (its
- * equalization and filters are not counted as saturation), with the loudness
- * kept. The meter reads, hop by hop, what the saturation takes off, so its
- * deepest reading is the knob's. At the analysis rate the whole song is
- * rendered at once; at an oversampled rate, and for a provisional preview,
- * the model streams with the solved drive and gain. Zero is a bit-exact
- * bypass for every type.
+ * alignment, and the drive is solved so that its loud peaks lose exactly the
+ * amount against the model's own linear response (its equalization and
+ * filters are not counted as saturation; nine in ten of the loud peaks lose
+ * at most the amount, a few bright transients more), with the loudness kept.
+ * The meter reads, hop by hop, what the saturation takes off. At the analysis
+ * rate the whole song is rendered at once; at an oversampled rate, and for a
+ * provisional preview, the model streams with the solved drive and gain. Zero
+ * is a bit-exact bypass for every type.
  */
 public final class SaturationProcessor implements AudioProcessor, OfflineMetering, OfflineRenderProcessor
 {
@@ -92,6 +92,19 @@ public final class SaturationProcessor implements AudioProcessor, OfflineMeterin
         AnalogSaturation.Analysis a = analysis;
         return analog() && l != null && a != null && linearKey.equals(modelKey() + "#" + a.fingerprint())
                 ? l.peakDb() : Double.NaN;
+    }
+
+    /**
+     * The analog model's linear response, the peak of every hop at the
+     * input's loudness: what the meter compares the output with (empty for a
+     * curve or before a render).
+     */
+    public float[] getLinearHopPeaks()
+    {
+        AnalogSaturation.Linear l = linear;
+        AnalogSaturation.Analysis a = analysis;
+        return analog() && l != null && a != null && linearKey.equals(modelKey() + "#" + a.fingerprint())
+                ? l.hopPeak().clone() : new float[0];
     }
 
     /** The loudness the analog model left against its input, in decibels (0 when kept). */

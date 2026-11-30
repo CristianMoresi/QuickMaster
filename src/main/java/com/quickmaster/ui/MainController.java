@@ -4634,7 +4634,7 @@ public class MainController
                 SaturationProcessor.DEFAULT_SAT_DB)
                 .formatter(v -> v < 0.05 ? "0.0 dB" : String.format(Locale.US, "-%.1f dB", v))
                 .accent("#b58cf0").scale(2.1)
-                .tooltip("How many dB of peak the saturation takes off, exactly, at the analysis rate. The soft clip curves measure it from the song's peak and keep the body below their knee. The analog models measure it from their own linear response, so their equalization is not counted as clipping, and keep the loudness. Use Oversampling to reduce the aliasing of the curves. GR measures this stage before output normalization; reconstructed peaks can differ.");
+                .tooltip("How many dB the song's peaks lose to the saturation, exactly, at the analysis rate. The soft clip curves take it off the song's peak and keep the body below their knee. The analog models take it off the song's loud peaks, measured against their own linear response so their equalization is not counted as clipping (nine in ten of those peaks lose at most the amount; a few bright transients lose more), and keep the loudness. Use Oversampling to reduce the aliasing of the curves. GR measures this stage before output normalization; reconstructed peaks can differ.");
         satKnob.valueProperty().addListener((o, ov, nv) ->
         {
             saturation.setSatDb(nv.doubleValue());
@@ -4654,7 +4654,7 @@ public class MainController
                 tapeMenu);
         satTypeButton.setTooltip(new Tooltip("What lowers the peaks. Soft clip offers DSPark's memoryless curves. "
                 + "Tube preamp, Transformer, Multi-stage and Tape machine are DSPark's analog saturation: the song enters "
-                + "each at its alignment, the drive is solved so the saturation takes off the amount set, measured against "
+                + "each at its alignment, the drive is solved so the song's loud peaks lose the amount set, measured against "
                 + "the model's own linear response, and the loudness is kept. Tape machine offers typical alignments, "
                 + "from a transparent 30 ips master to a 3.75 ips vintage machine."));
         satTypeButton.setPrefWidth(160);
