@@ -7,6 +7,23 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-11-30
+
+### Fixed
+
+- The saturation knob takes its amount off the song's loud peaks again with
+  the analog models. In 1.4.0 it measured only the most saturated moment, a
+  single bright transient through a tape, so at 3 dB the loud peaks lost a
+  few tenths of a dB. Now the loud peaks (within 2 dB of the model's linear
+  response's peak) lose the amount set: nine in ten of them lose at most that,
+  as a curve's loud peaks do, and a few bright transients lose more.
+- The two 30 ips tape alignments no longer sound thin. Their low end stays
+  whole: the machine's 24 Hz playback coupling, which took about 5 dB off
+  20 Hz under a head bump that at 30 ips sits at 144 to 180 Hz, is moved to
+  5 Hz. 30 ips Clean master also drops its head bump and extra losses and is
+  now flat within 0.4 dB from 20 Hz to 16 kHz; 30 ips Fat keeps its bump at
+  125 Hz. The slower alignments are unchanged.
+
 ## [1.4.0] - 2026-11-26
 
 ### Added
